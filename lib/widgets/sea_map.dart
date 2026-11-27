@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/models.dart';
+import '../services/hotspot_service.dart';
 import '../services/local_data.dart';
 import '../theme/app_theme.dart';
 
@@ -37,6 +38,7 @@ class SeaMap extends StatefulWidget {
     this.onOwnSpotTap,
     this.interactive = false,
     this.height,
+    this.overlays = const <HeatOverlay>[],
   });
 
   final List<DpiPoint> points;
@@ -60,6 +62,10 @@ class SeaMap extends StatefulWidget {
 
   /// Explicit height; when null the map fills its parent.
   final double? height;
+
+  /// Hotspot heat layers (DPI density, chlorophyll-a), drawn between the base
+  /// tiles and the markers. They are local images, so they work offline.
+  final List<HeatOverlay> overlays;
 
   @override
   State<SeaMap> createState() => _SeaMapState();
@@ -105,7 +111,9 @@ class _SeaMapState extends State<SeaMap> {
     _lastCentre = all.first;
 
     if (all.length < 2) {
-      return (all.first, 11);
+      // Nothing else to frame (no DPI inside the radius): show ~150 km around
+      // the boat, so the hotspot layers offshore are actually in view.
+      return (all.first, 8.5);
     }
 
     // Fit the bounding box, then derive a Web-Mercator zoom from the measured
@@ -122,8 +130,14 @@ class _SeaMapState extends State<SeaMap> {
 
     // Pad the span so markers do not sit on the edge. The floor stops a single
     // cluster of near-identical points from zooming to street level.
-    final double spanLat = math.max((maxLat - minLat) * 1.35, 0.35);
-    final double spanLon = math.max((maxLon - minLon) * 1.35, 0.35);
+    // With a hotspot layer on, never frame less than ~1.5° (~165 km): the
+    // boat and the port alone would zoom to street level over land, where
+    // the heat layers have nothing to show.
+    final double minSpan = widget.overlays.isNotEmpty || widget.points.isEmpty
+        ? 1.5
+        : 0.35;
+    final double spanLat = math.max((maxLat - minLat) * 1.35, minSpan);
+    final double spanLon = math.max((maxLon - minLon) * 1.35, minSpan);
 
     final Size size = MediaQuery.sizeOf(context);
     final double h = widget.height ?? size.height * 0.6;
@@ -177,6 +191,21 @@ class _SeaMapState extends State<SeaMap> {
           // A missing tile at sea is expected; the sea colour shows through.
           errorTileCallback: (TileImage _, Object _, StackTrace? _) {},
         ),
+        if (widget.overlays.isNotEmpty)
+          OverlayImageLayer(
+            overlayImages: <BaseOverlayImage>[
+              for (final HeatOverlay o in widget.overlays)
+                OverlayImage(
+                  bounds: LatLngBounds(
+                    LatLng(o.south, o.west),
+                    LatLng(o.north, o.east),
+                  ),
+                  imageProvider: o.image,
+                  opacity: 0.8,
+                  gaplessPlayback: true,
+                ),
+            ],
+          ),
         if (widget.track.length > 1)
           PolylineLayer<Object>(
             polylines: <Polyline<Object>>[

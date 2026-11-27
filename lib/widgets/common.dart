@@ -97,6 +97,16 @@ class AppButton extends StatelessWidget {
         fg = c.primary;
     }
 
+    final Widget labelText = Text(
+      label,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        fontSize: dense ? 14 : 16,
+        fontWeight: FontWeight.w600,
+        color: disabled ? fg.withValues(alpha: 0.6) : fg,
+      ),
+    );
+
     final Widget child = Row(
       mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -105,17 +115,9 @@ class AppButton extends StatelessWidget {
           Icon(icon, size: 20, color: disabled ? fg.withValues(alpha: 0.6) : fg),
           const SizedBox(width: 8),
         ],
-        Flexible(
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: dense ? 14 : 16,
-              fontWeight: FontWeight.w600,
-              color: disabled ? fg.withValues(alpha: 0.6) : fg,
-            ),
-          ),
-        ),
+        // Flexible only when the button fills a bounded width: a flex child in
+        // a Row that is itself inside another Row (unbounded width) throws.
+        if (expand) Flexible(child: labelText) else labelText,
       ],
     );
 

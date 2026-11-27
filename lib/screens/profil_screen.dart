@@ -405,6 +405,7 @@ class _ProfilScreenState extends State<ProfilScreen> {
                       AppButton(
                         label: 'Tambah',
                         dense: true,
+                        expand: false,
                         icon: Icons.add,
                         onPressed: _addContact,
                       ),
@@ -437,16 +438,21 @@ class _ProfilScreenState extends State<ProfilScreen> {
                   style: TextStyle(fontSize: 12, height: 1.4, color: c.textMuted),
                 ),
                 const SizedBox(height: 12),
-                SwitchListTile(
-                  value: s.useAi,
-                  onChanged: (bool v) => s.setUseAi(v),
-                  title: const Text('Pakai AI'),
-                  subtitle: Text(
-                    s.useAi ? 'Aktif' : 'Nonaktif',
-                    style: TextStyle(fontSize: 12, color: c.textMuted),
+                // Own Material so the tile's ink is not hidden by AppCard's
+                // background (a debug assertion in current Flutter).
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    value: s.useAi,
+                    onChanged: (bool v) => s.setUseAi(v),
+                    title: const Text('Pakai AI'),
+                    subtitle: Text(
+                      s.useAi ? 'Aktif' : 'Nonaktif',
+                      style: TextStyle(fontSize: 12, color: c.textMuted),
+                    ),
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: c.primary,
                   ),
-                  contentPadding: EdgeInsets.zero,
-                  activeThumbColor: c.primary,
                 ),
                 const SizedBox(height: 8),
                 TextField(

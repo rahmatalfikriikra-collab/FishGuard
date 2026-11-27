@@ -391,7 +391,7 @@ class _NavigasiScreenState extends State<NavigasiScreen> {
                       title: Text('Titik ${p.nomor} · WPP ${p.wpp}'),
                       subtitle: Text(
                         '${_fmtJarak(p.distanceKmTo(s.lat, s.lon))} · '
-                        '${bearingLabel(p.bearingTo(s.lat, s.lon))}',
+                        '${bearingLabel(p.bearingFrom(s.lat, s.lon))}',
                         style: TextStyle(fontSize: 12, color: ctx.colors.textMuted),
                       ),
                       onTap: () {

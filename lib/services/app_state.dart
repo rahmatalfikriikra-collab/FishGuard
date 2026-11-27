@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:battery_plus/battery_plus.dart';
@@ -9,6 +10,7 @@ import 'background_sync.dart';
 import 'bmkg_service.dart';
 import 'claude_service.dart';
 import 'fuel_calculator.dart';
+import 'hotspot_service.dart';
 import 'kkp_pdpi_service.dart';
 import 'land_mask.dart';
 import 'local_data.dart';
@@ -273,6 +275,9 @@ class AppState extends ChangeNotifier {
   static const String _kLandPrompted = 'lastLandPromptDate';
   static const String _kOwnSpots = 'ownSpots';
   static const String _kMapPackAt = 'mapPackDownloadedAt';
+  static const String _kDpiHistory = 'dpiHistoryLocal';
+  static const String _kChlOverlay = 'chlOverlay';
+  static const String _kChlFetchedAt = 'chlFetchedAt';
 
   /// Keys for the six "Siap Melaut" items (PRD HOME-3).
   static const String prepDpi = 'dpi';
@@ -303,6 +308,25 @@ class AppState extends ChangeNotifier {
 
   List<DpiPoint> dpiPoints = <DpiPoint>[];
   List<WeatherArea> weatherAreas = <WeatherArea>[];
+
+  // ------------------------------------------------------------- hotspots
+
+  /// Chlorophyll-a from NOAA (layer B).
+  final ChlorophyllService chlorophyll = ChlorophyllService();
+
+  /// Every KKP table known to the phone, for the density heatmap (layer A).
+  DpiHistory dpiHistory = DpiHistory(<String, List<List<double>>>{});
+
+  /// Tables this phone downloaded itself; persisted separately so the bundled
+  /// history never has to be rewritten into shared_preferences.
+  Map<String, List<List<double>>> _localHistory =
+      <String, List<List<double>>>{};
+
+  HeatOverlay? densityOverlay;
+  HeatOverlay? chlOverlay;
+  DateTime? chlFetchedAt;
+  bool loadingChl = false;
+  String? chlError;
 
   bool darkMode = false;
   bool loggedIn = false;
@@ -570,6 +594,7 @@ class AppState extends ChangeNotifier {
     try {
       await _autoRefreshWeather(weatherMaxAge);
       await _autoRefreshDpi();
+      if (!chlDownloadedToday && !loadingChl) await fetchChlorophyll();
     } finally {
       autoRefreshing = false;
       notifyListeners();
@@ -699,8 +724,98 @@ class AppState extends ChangeNotifier {
     _restoreCachedDpi();
     _restoreCachedWeather();
     _stampLandFlags();
+    _restoreChlorophyll();
 
     notifyListeners();
+
+    // The heatmap takes a moment to compute; the map works without it, so
+    // start-up does not wait for it.
+    unawaited(_rebuildDensity(reloadBundle: true));
+  }
+
+  // ------------------------------------------------------------- hotspots
+
+  Future<void> _rebuildDensity({bool reloadBundle = false}) async {
+    try {
+      if (reloadBundle) {
+        final Map<String, List<List<double>>> bundled =
+            await DpiHistory.loadBundled();
+        final String? raw = _prefs?.getString(_kDpiHistory);
+        _localHistory = raw == null
+            ? <String, List<List<double>>>{}
+            : DpiHistory.parseTables(jsonDecode(raw));
+        dpiHistory = DpiHistory(<String, List<List<double>>>{
+          ...bundled,
+          ..._localHistory,
+        });
+      }
+      dpiHistory.prune(DateTime.now());
+      densityOverlay = await buildDensityOverlay(dpiHistory);
+    } on Object catch (e) {
+      debugPrint('[hotspot] density gagal: $e');
+      // A broken heatmap must never take the map down with it.
+    }
+    notifyListeners();
+  }
+
+  /// Adds a freshly read KKP table to the density history.
+  Future<void> _recordHistory(
+    String wpp,
+    DateTime date,
+    List<DpiPoint> points,
+  ) async {
+    final String key = DpiHistory.keyFor(wpp, date);
+    final List<List<double>> pts = <List<double>>[
+      for (final DpiPoint p in points) <double>[p.lat, p.lon],
+    ];
+    _localHistory[key] = pts;
+    dpiHistory.tables[key] = pts;
+    // Keep the local store inside the same window as the heatmap.
+    final DpiHistory local = DpiHistory(_localHistory)..prune(DateTime.now());
+    _localHistory = local.tables;
+    await _prefs?.setString(_kDpiHistory, jsonEncode(_localHistory));
+    await _rebuildDensity();
+  }
+
+  void _restoreChlorophyll() {
+    chlFetchedAt = DateTime.tryParse(_prefs?.getString(_kChlFetchedAt) ?? '');
+    final String? raw = _prefs?.getString(_kChlOverlay);
+    if (raw == null) return;
+    try {
+      chlOverlay = HeatOverlay.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
+    } on Object {
+      chlOverlay = null;
+    }
+  }
+
+  bool get chlDownloadedToday => _sameWitaDay(chlFetchedAt, DateTime.now());
+
+  /// Downloads chlorophyll-a around the boat (or the home port before a GPS
+  /// fix) and keeps it for offline use.
+  Future<bool> fetchChlorophyll() async {
+    if (loadingChl) return false;
+    loadingChl = true;
+    chlError = null;
+    notifyListeners();
+    try {
+      final HeatOverlay o = await chlorophyll.fetchAround(lat, lon);
+      chlOverlay = o;
+      chlFetchedAt = DateTime.now();
+      await _prefs?.setString(_kChlOverlay, jsonEncode(o.toJson()));
+      await _prefs?.setString(_kChlFetchedAt, chlFetchedAt!.toIso8601String());
+      return true;
+    } on ChlorophyllException catch (e) {
+      chlError = e.message;
+      return false;
+    } on Object catch (e) {
+      chlError = 'Gagal mengambil data klorofil. ($e)';
+      return false;
+    } finally {
+      loadingChl = false;
+      notifyListeners();
+    }
   }
 
   /// Recomputes [DpiPoint.onLand] for every loaded point.
@@ -878,6 +993,7 @@ class AppState extends ChangeNotifier {
           dpiTableDate!.toIso8601String(),
         );
         await _persistDpi();
+        await _recordHistory(zone.kode, result.date, fresh);
         // Tell the background worker which zone to keep fresh (PREP-3). It
         // runs in its own isolate with no AppState, so the answer lives in
         // shared_preferences.
@@ -1410,6 +1526,8 @@ class AppState extends ChangeNotifier {
           await fetchDpi(zone: zone, date: DateTime.now(), replace: false);
       gotSomething = r != null && r.rows.isNotEmpty;
     }
+    // Chlorophyll for the waters around the boat, kept for use at sea.
+    if (await fetchChlorophyll()) gotSomething = true;
     // Only a fetch that actually brought back rows may move this timestamp.
     // Stamping it after a failed download made the map report "diperbarui
     // barusan" over data that was downloaded days ago — the same false

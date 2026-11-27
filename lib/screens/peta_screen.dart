@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/models.dart';
 import '../services/app_state.dart';
+import '../services/hotspot_service.dart';
 import '../services/local_data.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -29,6 +30,11 @@ class _PetaScreenState extends State<PetaScreen> {
   double _radiusKm = 50;
   DpiPoint? _selected;
   String _wpp = 'semua';
+
+  /// Hotspot layers. Density is on by default: it is what tells a sailor
+  /// where to look when no DPI point falls inside the radius.
+  bool _showDensity = true;
+  bool _showChl = false;
 
   @override
   void initState() {
@@ -129,6 +135,11 @@ class _PetaScreenState extends State<PetaScreen> {
                         interactive: true,
                         onMarkerTap: (DpiPoint p) => _openPoint(p),
                         onOwnSpotTap: (OwnSpot o) => _openOwnSpot(o),
+                        overlays: <HeatOverlay>[
+                          if (_showDensity && s.densityOverlay != null)
+                            s.densityOverlay!,
+                          if (_showChl && s.chlOverlay != null) s.chlOverlay!,
+                        ],
                       ),
                     ),
                   ),
@@ -153,14 +164,31 @@ class _PetaScreenState extends State<PetaScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          const SectionTitle('Lapisan Hotspot'),
+          _HotspotCard(
+            state: s,
+            showDensity: _showDensity,
+            showChl: _showChl,
+            // One layer at a time: both use the same colour ramp, so stacked
+            // they would be unreadable.
+            onDensity: (bool v) => setState(() {
+              _showDensity = v;
+              if (v) _showChl = false;
+            }),
+            onChl: (bool v) => setState(() {
+              _showChl = v;
+              if (v) _showDensity = false;
+            }),
+          ),
+          const SizedBox(height: 16),
           const SectionTitle('Filter'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
-              for (final double r in <double>[10, 25, 50, 100])
+              for (final double r in <double>[10, 25, 50, 100, 200, double.infinity])
                 _FilterPill(
-                  label: '${r.toStringAsFixed(0)} km',
+                  label: _radiusLabel(r),
                   selected: _radiusKm == r,
                   onTap: () => setState(() => _radiusKm = r),
                 ),
@@ -198,7 +226,7 @@ class _PetaScreenState extends State<PetaScreen> {
             AppCard(
               margin: EdgeInsets.zero,
               child: Text(
-                'Tidak ada titik DPI dalam radius ${_radiusKm.toStringAsFixed(0)} km. '
+                'Tidak ada titik DPI dalam radius ${_radiusLabel(_radiusKm)}. '
                 'Perbesar radius atau muat ulang data.',
                 style: TextStyle(
                   fontSize: 14,
@@ -214,7 +242,7 @@ class _PetaScreenState extends State<PetaScreen> {
                 distanceKm: p.distanceKmTo(s.lat, s.lon),
                 // Bearing from the boat to the point — the same pair of numbers
                 // the detail sheet shows, so the list and the sheet agree.
-                bearingLabel: bearingLabel(p.bearingTo(s.lat, s.lon)),
+                bearingLabel: bearingLabel(p.bearingFrom(s.lat, s.lon)),
                 onTap: () => _openPoint(p),
               ),
           const SizedBox(height: 8),
@@ -449,7 +477,7 @@ class _OwnSpotsCardState extends State<_OwnSpotsCard> {
                   ? 'Belum ada spot. Tandai saat Anda sedang di lokasi yang '
                       'biasanya ramai ikan.'
                   : 'Tidak ada spot dalam radius '
-                      '${widget.radiusKm.toStringAsFixed(0)} km.',
+                      '${_radiusLabel(widget.radiusKm)}.',
               style: TextStyle(fontSize: 12.5, color: c.textMuted),
             ),
           ] else ...<Widget>[
@@ -755,6 +783,157 @@ class _CoverageBanner extends StatelessWidget {
   }
 }
 
+/// "200 km", or "Semua" for the no-limit option (radius = infinity).
+String _radiusLabel(double km) =>
+    km.isInfinite ? 'Semua' : '${km.toStringAsFixed(0)} km';
+
+/// Toggles and legend for the two hotspot layers.
+class _HotspotCard extends StatelessWidget {
+  const _HotspotCard({
+    required this.state,
+    required this.showDensity,
+    required this.showChl,
+    required this.onDensity,
+    required this.onChl,
+  });
+
+  final AppState state;
+  final bool showDensity;
+  final bool showChl;
+  final ValueChanged<bool> onDensity;
+  final ValueChanged<bool> onChl;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppColors c = context.colors;
+    final HeatOverlay? d = state.densityOverlay;
+    final HeatOverlay? chl = state.chlOverlay;
+    final TextStyle note = TextStyle(
+      fontSize: 11.5,
+      height: 1.4,
+      color: c.textMuted,
+    );
+
+    return AppCard(
+      margin: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _FilterPill(
+                label: 'Kepadatan DPI',
+                selected: showDensity,
+                onTap: () => onDensity(!showDensity),
+              ),
+              _FilterPill(
+                label: 'Klorofil-a',
+                selected: showChl,
+                onTap: () {
+                  onChl(!showChl);
+                  if (!showChl && chl == null && !state.loadingChl) {
+                    state.fetchChlorophyll();
+                  }
+                },
+              ),
+            ],
+          ),
+          if (showDensity) ...<Widget>[
+            const SizedBox(height: 12),
+            _Legend(low: 'Jarang', high: 'Sering jadi DPI'),
+            const SizedBox(height: 4),
+            Text(
+              d == null
+                  ? 'Menghitung peta kepadatan…'
+                  : '${d.label}. Terbaru: tabel ${formatTanggal(d.dataDate)}. '
+                        'Tabel yang lebih baru diberi bobot lebih besar.',
+              style: note,
+            ),
+          ],
+          if (showChl) ...<Widget>[
+            const SizedBox(height: 12),
+            _Legend(
+              low: '${chlMin.toStringAsFixed(2)} mg/m³',
+              high: '≥${chlMax.toStringAsFixed(0)} mg/m³',
+            ),
+            const SizedBox(height: 4),
+            Text(
+              state.loadingChl
+                  ? 'Mengunduh klorofil-a dari NOAA…'
+                  : chl == null
+                  ? (state.chlError ?? 'Belum ada data klorofil di HP ini.')
+                  : '${chl.label}, data ${formatTanggal(chl.dataDate)}, area '
+                        '±${ChlorophyllService.halfSpan.toStringAsFixed(0)}° dari posisi saat diunduh. '
+                        'Hijau–kuning = air subur (makanan ikan). Merah pekat di pesisir '
+                        'biasanya air keruh, bukan pasti ikan.'
+                        '${state.chlError == null ? '' : '\n${state.chlError}'}',
+              style: note,
+            ),
+            const SizedBox(height: 8),
+            AppButton(
+              label: state.loadingChl
+                  ? 'Mengunduh…'
+                  : (chl == null ? 'Unduh klorofil-a' : 'Perbarui klorofil-a'),
+              icon: Icons.download_outlined,
+              dense: true,
+              variant: ButtonVariant.secondary,
+              onPressed: state.loadingChl
+                  ? null
+                  : () => state.fetchChlorophyll(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Legend extends StatelessWidget {
+  const _Legend({required this.low, required this.high});
+
+  final String low;
+  final String high;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextStyle t = TextStyle(
+      fontSize: 11,
+      color: context.colors.textMuted,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Container(
+          height: 10,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            gradient: const LinearGradient(
+              colors: <Color>[
+                Color(0xFF1E3CE6),
+                Color(0xFF00BEF0),
+                Color(0xFF28DC78),
+                Color(0xFFFAE628),
+                Color(0xFFF57814),
+                Color(0xFFE11414),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Row(
+          children: <Widget>[
+            Text(low, style: t),
+            const Spacer(),
+            Text(high, style: t),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _FilterPill extends StatelessWidget {
   const _FilterPill({
     required this.label,
@@ -920,7 +1099,7 @@ class DpiPointSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppColors c = context.colors;
     final double distanceKm = point.distanceKmTo(state.lat, state.lon);
-    final double bearing = point.bearingTo(state.lat, state.lon);
+    final double bearing = point.bearingFrom(state.lat, state.lon);
     final double speed = 6.5;
     final Duration eta = Duration(
       minutes: ((distanceKm / (speed * 1.852)) * 60).round(),

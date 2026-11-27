@@ -369,10 +369,24 @@ class DpiPoint {
   }
 
   /// Initial bearing in degrees (0 = north, clockwise).
+  /// Bearing from THIS point to ([lat2], [lon2]). To steer from the boat to
+  /// the point, use [bearingFrom] with the boat's position.
   double bearingTo(double lat2, double lon2) {
     final double p1 = lat * math.pi / 180;
     final double p2 = lat2 * math.pi / 180;
     final double dl = (lon2 - lon) * math.pi / 180;
+    final double y = math.sin(dl) * math.cos(p2);
+    final double x =
+        math.cos(p1) * math.sin(p2) -
+        math.sin(p1) * math.cos(p2) * math.cos(dl);
+    return (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+  }
+
+  /// Bearing from ([fromLat], [fromLon]) — the boat — to this point.
+  double bearingFrom(double fromLat, double fromLon) {
+    final double p1 = fromLat * math.pi / 180;
+    final double p2 = lat * math.pi / 180;
+    final double dl = (lon - fromLon) * math.pi / 180;
     final double y = math.sin(dl) * math.cos(p2);
     final double x = math.cos(p1) * math.sin(p2) -
         math.sin(p1) * math.cos(p2) * math.cos(dl);
